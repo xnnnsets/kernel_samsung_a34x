@@ -40,8 +40,13 @@ on:
           type: boolean
           required: false
           default: false
+      nomount_upstream:
+          description: 'Use upstream NoMount (maxsteeel/nomount) instead of the Bouteille NoMount stack (hookless / pathhide / verify are skipped)'
+          type: boolean
+          required: false
+          default: false
       pathhide_mode:
-          description: 'Pathhide method (NoMount variants): pick ONE'
+          description: 'Pathhide method (Bouteille NoMount stack only; ignored when nomount_upstream is on): pick ONE'
           type: choice
           required: true
           default: 'manual'
@@ -152,6 +157,8 @@ jobs:
       FEATURES_FILE: ${{ github.workspace }}/.applied_features
       KSU_VARIANT: ${{ matrix.variant }}
       PATHHIDE_MODE: ${{ inputs.pathhide_mode || 'manual' }}
+      # true -> maxsteeel/nomount replaces the whole Bouteille NoMount stack.
+      NOMOUNT_UPSTREAM: ${{ github.event_name == 'workflow_dispatch' && inputs.nomount_upstream && 'true' || 'false' }}
       # KSU_COMMIT is chosen per variant in the "Select custom KernelSU ref" step.
       # Automatic push / pull_request builds always skip SUSFS.
       # Manual workflow_dispatch builds use the selected SUSFS mode.
@@ -332,7 +339,7 @@ jobs:
         run: echo "ksu_variant=non-root, skipping KernelSU setup."
 
       - name: Apply NoMount (hookless) Patch
-        if: ${{ env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS' }}
+        if: ${{ env.NOMOUNT_UPSTREAM != 'true' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
         env:
           # apply_nomount_stack.sh's "hookless" subcommand needs to know which
           # ref of NoMount-Suite to pull the Prism engine source + patches from.
@@ -345,7 +352,7 @@ jobs:
           echo "NOMOUNT_APPLIED=true" >> "$GITHUB_ENV"
 
       - name: Record NoMount Version
-        if: ${{ env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS' }}
+        if: ${{ env.NOMOUNT_UPSTREAM != 'true' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
         run: |
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" record-version
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" hook
@@ -355,13 +362,13 @@ jobs:
           # bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" pathhide
 
       - name: Apply pathhide (automatic)
-        if: ${{ env.PATHHIDE_MODE == 'automatic' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
+        if: ${{ env.NOMOUNT_UPSTREAM != 'true' && env.PATHHIDE_MODE == 'automatic' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
         run: |
           bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" pathhide
           echo "pathhide_auto" >> "$FEATURES_FILE"
 
       - name: Apply pathhide (manual, matches a34x tree)
-        if: ${{ env.PATHHIDE_MODE == 'manual' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
+        if: ${{ env.NOMOUNT_UPSTREAM != 'true' && env.PATHHIDE_MODE == 'manual' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
         run: |
           cd $COMMON_KERNEL_FOLDER
 
@@ -421,18 +428,36 @@ jobs:
       # inside the function it names, so a mislanded hunk fails the build here
       # rather than shipping a cloak with a hole in it.
       - name: Verify NoMount stack
-        if: ${{ env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS' }}
+        if: ${{ env.NOMOUNT_UPSTREAM != 'true' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
         run: |
-          if [[ "$KSU_VARIANT" == "KSU-TIAN" ]]; then
-            # TIAN: verify stays non-fatal (as before); only mark when it passes
-            if bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify; then
-              echo "nomount_verified" >> "$FEATURES_FILE"
-            fi
-          else
-            # KSU-NEXT and KSU-NEXT-SUSFS: a failed verify fails the build
-            bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify
-            echo "nomount_verified" >> "$FEATURES_FILE"
+          # A failed verify fails the build
+          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify
+          echo "nomount_verified" >> "$FEATURES_FILE"
+
+      # Optional alternative (input nomount_upstream): upstream NoMount
+      # (maxsteeel/nomount, kernel/ dir) REPLACES the Bouteillepleine stack
+      # above, which is skipped entirely when this is on. Its setup.sh drops
+      # the driver into fs/nomount/ and wires Kconfig/Makefile; it has no
+      # in-kernel hooks, so no pathhide / verify / ghost steps apply to it.
+      - name: Apply NoMount (maxsteeel upstream)
+        if: ${{ env.NOMOUNT_UPSTREAM == 'true' && (env.KSU_VARIANT == 'KSU-NEXT' || env.KSU_VARIANT == 'KSU-TIAN' || env.KSU_VARIANT == 'KSU-NEXT-SUSFS') }}
+        env:
+          NOMOUNT_UPSTREAM_REF: master
+        run: |
+          set -euo pipefail
+          cd "$COMMON_KERNEL_FOLDER"
+          curl -LSs "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/${NOMOUNT_UPSTREAM_REF}/kernel/setup.sh" | bash -s "$NOMOUNT_UPSTREAM_REF"
+          cd ..
+
+          if [ ! -f "$COMMON_KERNEL_FOLDER/fs/nomount/Kconfig" ]; then
+            echo "::error::NoMount setup.sh did not create fs/nomount/Kconfig"
+            exit 1
           fi
+          "$COMMON_KERNEL_FOLDER/scripts/config" --file "$GKI_DEFCONFIG" --enable CONFIG_NOMOUNT
+          grep -q '^CONFIG_NOMOUNT=y' "$GKI_DEFCONFIG" || { echo "::error::CONFIG_NOMOUNT=y not set in gki_defconfig"; exit 1; }
+
+          echo "nomount_upstream" >> "$FEATURES_FILE"
+          echo "NOMOUNT_UPSTREAM_REF=$NOMOUNT_UPSTREAM_REF" >> "$GITHUB_ENV"
 
       # SUSFS, applied on top of the NoMount stack already verified above.
       # Cloned here so the GKI branch key (gki-android15-6.6, this device's
@@ -920,7 +945,9 @@ jobs:
           # the policyload=0 tell back after the hook/ghost step above has run.
           # Deferred to here because it must follow the SUSFS enable patch.
           cd "$GITHUB_WORKSPACE"
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" seqno
+          if [ "$NOMOUNT_UPSTREAM" != "true" ]; then
+            bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" seqno
+          fi
 
           # ---- kernel side ---------------------------------------------------
           # The shared driver does the whole job: it dry-runs the susfs kernel
@@ -936,8 +963,10 @@ jobs:
           # re-applies the equalisation there when that tree shape is present and is
           # a no-op when it is not; the verify after it proves the NoMount cloaks are
           # still in place now that susfs has had its turn at the same files.
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" postsusfs
-          bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify
+          if [ "$NOMOUNT_UPSTREAM" != "true" ]; then
+            bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" postsusfs
+            bash "$BOUTEILLE_KERNEL_PATCHES_FOLDER/scripts/apply_nomount_stack.sh" verify
+          fi
 
           cd "$GITHUB_WORKSPACE/$COMMON_KERNEL_FOLDER"
           if ! grep -q 'ksu_handle_faccessat' fs/open.c; then
@@ -1404,6 +1433,7 @@ jobs:
           EOF
 
           section "🛡️ Hiding / NoMount stack" "$(
+            line nomount_upstream "NoMount upstream (maxsteeel/nomount @ ${NOMOUNT_UPSTREAM_REF:-master}), built-in CONFIG_NOMOUNT=y"
             line nomount_hookless "NoMount ${NMVER:-n/a} (hookless) - Prism engine ${NM_ENGINE_REF:-main}@${NM_ENGINE_SHA:0:7}"
             line nomount_hook     "NoMount hook patches"
             line nomount_ghost    "NoMount ghost patches"
